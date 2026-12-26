@@ -1,4 +1,4 @@
-# Copyright 2022-2025 Gentoo Authors
+# Copyright 2022-2026 Gentoo Authors
 # Distributed under the terms of the GNU General Public License v2
 
 #TODO: enable/fix GRPC/TLS dependency and add it as USE flag (https://github.com/SChernykh/p2pool/issues/313)
@@ -15,6 +15,7 @@ SRC_URI="
 	https://github.com/SChernykh/p2pool/releases/download/v${PV}/p2pool_source-v${PV}.tar.xz -> ${P}.tar.xz
 	verify-sig? ( https://github.com/SChernykh/p2pool/releases/download/v${PV}/sha256sums.txt.asc -> ${P}_shasums.asc )
 "
+S="${WORKDIR}/${PN}"
 
 LICENSE="BSD GPL-3+ ISC LGPL-3+ MIT"
 SLOT="0"
@@ -25,7 +26,7 @@ IUSE="daemon"
 DEPEND="
 	dev-libs/libsodium:=
 	dev-libs/libuv:=
-	dev-libs/randomx
+	dev-libs/randomx:=
 	net-libs/zeromq:=
 	net-misc/curl
 	daemon? (
@@ -41,7 +42,7 @@ BDEPEND="
 
 src_unpack() {
 	if use verify-sig; then
-		local VERIFY_SIG_OPENPGP_KEY_PATH="${BROOT}"/usr/share/openpgp-keys/SChernykh.asc
+		local VERIFY_SIG_OPENPGP_KEY_PATH=/usr/share/openpgp-keys/SChernykh.asc
 		pushd "${DISTDIR}" > /dev/null || die
 		verify-sig_verify_message ${P}_shasums.asc - | \
 			tr \\r \\n | \
@@ -54,23 +55,42 @@ src_unpack() {
 		popd || die
 	fi
 	unpack ${P}.tar.xz
-	mv -T "${WORKDIR}"/{${PN},${P}} || die
+}
+
+src_prepare() {
+	# Do not mess with our FLAGS (#978166, #978167)
+	sed -i '/^include(cmake\/flags.cmake)$/d' CMakeLists.txt || die
+
+	# Hide the bundled BoringSSL stub symbols so system libcurl binds to libcrypto
+	echo 'set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)' >> CMakeLists.txt || die
+
+	cmake_src_prepare
 }
 
 src_configure() {
 	local mycmakeargs=(
 		-DSTATIC_BINARY=OFF
 		-DSTATIC_LIBS=OFF
+		-DWITH_LTO=OFF # ineffective without flags.cmake
 		-DWITH_GRPC=OFF #$(usex grpc)
 		-DWITH_TLS=OFF #$(usex tls)
 	)
 	cmake_src_configure
 }
 
+src_test(){
+	#"${BUILD_DIR}"/${PN} --test || die "Self-test failed"
+	#"${BUILD_DIR}"/external/src/RandomX/randomx-tests || die "RandomX tests failed"
+	# TODO: add p2pool_tests
+	# https://github.com/SChernykh/p2pool/blob/abc833598f80d7a0345b6020ced90f19957d7a7c/.github/workflows/c-cpp.yml#L616
+
+	cmake_src_test
+}
+
 src_install(){
 	# remove insecure RUNPATHs
 	patchelf --remove-rpath "${BUILD_DIR}"/p2pool || die
-	dobin "${BUILD_DIR}"/p2pool
+	dobin "${BUILD_DIR}/${PN}"
 
 	if use daemon; then
 		# data-dir
